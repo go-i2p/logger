@@ -20,10 +20,29 @@ type Logger struct {
 	*logrus.Logger
 }
 
-// Entry wraps logrus.Entry and enables it to use our Logger
+// Entry collects fields for a log message and enables it to use our Logger.
+// The logrus.Entry is only built for messages that are logged, so the Fields
+// passed to WithFields must not be changed afterwards.
 type Entry struct {
 	Logger
-	entry *logrus.Entry
+	parent *Entry
+	fields Fields
+	key    string
+	value  interface{}
+}
+
+// build returns the logrus.Entry with all fields.
+func (e *Entry) build() *logrus.Entry {
+	if e.parent == nil {
+		if e.fields != nil {
+			return e.Logger.Logger.WithFields(logrus.Fields(e.fields))
+		}
+		return e.Logger.Logger.WithField(e.key, e.value)
+	}
+	if e.fields != nil {
+		return e.parent.build().WithFields(logrus.Fields(e.fields))
+	}
+	return e.parent.build().WithField(e.key, e.value)
 }
 
 type Fields logrus.Fields
@@ -58,20 +77,17 @@ func (l *Logger) Errorf(format string, args ...interface{}) {
 
 // WithField wraps logrus.WithField and returns an Entry
 func (l *Logger) WithField(key string, value interface{}) *Entry {
-	entry := l.Logger.WithField(key, value)
-	return &Entry{*l, entry}
+	return &Entry{Logger: *l, key: key, value: value}
 }
 
 // WithFields wraps logrus.WithFields and returns an Entry
 func (l *Logger) WithFields(fields Fields) *Entry {
-	entry := l.Logger.WithFields(logrus.Fields(fields))
-	return &Entry{*l, entry}
+	return &Entry{Logger: *l, fields: fields}
 }
 
 // WithError wraps logrus.WithError and returns an Entry
 func (l *Logger) WithError(err error) *Entry {
-	entry := l.Logger.WithError(err)
-	return &Entry{*l, entry}
+	return l.WithField(logrus.ErrorKey, err)
 }
 
 func (l *Logger) SetLevel(level Level) {
@@ -90,84 +106,97 @@ func (l *Logger) SetFormatter(formatter *TextFormatter) {
 
 // Debug logs a debug message with the entry's fields
 func (e *Entry) Debug(args ...interface{}) {
-	e.entry.Debug(args...)
+	if e.IsLevelEnabled(logrus.DebugLevel) {
+		e.build().Debug(args...)
+	}
 }
 
 // Debugf logs a formatted debug message with the entry's fields
 func (e *Entry) Debugf(format string, args ...interface{}) {
-	e.entry.Debugf(format, args...)
+	if e.IsLevelEnabled(logrus.DebugLevel) {
+		e.build().Debugf(format, args...)
+	}
 }
 
 // Info logs an info message with the entry's fields
 func (e *Entry) Info(args ...interface{}) {
-	e.entry.Info(args...)
+	if e.IsLevelEnabled(logrus.InfoLevel) {
+		e.build().Info(args...)
+	}
 }
 
 // Infof logs a formatted info message with the entry's fields
 func (e *Entry) Infof(format string, args ...interface{}) {
-	e.entry.Infof(format, args...)
+	if e.IsLevelEnabled(logrus.InfoLevel) {
+		e.build().Infof(format, args...)
+	}
 }
 
 // Warn logs a warning message with the entry's fields and checks failFast
 func (e *Entry) Warn(args ...interface{}) {
 	warnFatal(args...)
-	e.entry.Warn(args...)
+	if e.IsLevelEnabled(logrus.WarnLevel) {
+		e.build().Warn(args...)
+	}
 }
 
 // Warnf logs a formatted warning message with the entry's fields and checks failFast
 func (e *Entry) Warnf(format string, args ...interface{}) {
 	warnFatalf(format, args...)
-	e.entry.Warnf(format, args...)
+	if e.IsLevelEnabled(logrus.WarnLevel) {
+		e.build().Warnf(format, args...)
+	}
 }
 
 // Error logs an error message with the entry's fields and checks failFast
 func (e *Entry) Error(args ...interface{}) {
 	warnFatal(args...)
-	e.entry.Error(args...)
+	if e.IsLevelEnabled(logrus.ErrorLevel) {
+		e.build().Error(args...)
+	}
 }
 
 // Errorf logs a formatted error message with the entry's fields and checks failFast
 func (e *Entry) Errorf(format string, args ...interface{}) {
 	warnFatalf(format, args...)
-	e.entry.Errorf(format, args...)
+	if e.IsLevelEnabled(logrus.ErrorLevel) {
+		e.build().Errorf(format, args...)
+	}
 }
 
 // Fatal logs a fatal message with the entry's fields and exits
 func (e *Entry) Fatal(args ...interface{}) {
-	e.entry.Fatal(args...)
+	e.build().Fatal(args...)
 }
 
 // Fatalf logs a formatted fatal message with the entry's fields and exits
 func (e *Entry) Fatalf(format string, args ...interface{}) {
-	e.entry.Fatalf(format, args...)
+	e.build().Fatalf(format, args...)
 }
 
 // Panic logs a panic message with the entry's fields and panics
 func (e *Entry) Panic(args ...interface{}) {
-	e.entry.Panic(args...)
+	e.build().Panic(args...)
 }
 
 // Panicf logs a formatted panic message with the entry's fields and panics
 func (e *Entry) Panicf(format string, args ...interface{}) {
-	e.entry.Panicf(format, args...)
+	e.build().Panicf(format, args...)
 }
 
 // WithField adds a field to the entry and returns a new Entry
 func (e *Entry) WithField(key string, value interface{}) *Entry {
-	newEntry := e.entry.WithField(key, value)
-	return &Entry{e.Logger, newEntry}
+	return &Entry{Logger: e.Logger, parent: e, key: key, value: value}
 }
 
 // WithFields adds multiple fields to the entry and returns a new Entry
 func (e *Entry) WithFields(fields Fields) *Entry {
-	newEntry := e.entry.WithFields(logrus.Fields(fields))
-	return &Entry{e.Logger, newEntry}
+	return &Entry{Logger: e.Logger, parent: e, fields: fields}
 }
 
 // WithError adds an error field to the entry and returns a new Entry
 func (e *Entry) WithError(err error) *Entry {
-	newEntry := e.entry.WithError(err)
-	return &Entry{e.Logger, newEntry}
+	return e.WithField(logrus.ErrorKey, err)
 }
 
 func warnFatal(args ...interface{}) {
@@ -282,14 +311,12 @@ func New() *Logger {
 // INEFFICIENT - use Logger.WithFields instead
 func WithFields(fields Fields) *Entry {
 	l := GetGoI2PLogger()
-	entry := l.Logger.WithFields(logrus.Fields(fields))
-	return &Entry{*l, entry}
+	return &Entry{Logger: *l, fields: fields}
 }
 
 // WithField creates a new Entry with the specified field
 // INEFFICIENT - use Logger.WithField instead
 func WithField(key string, value interface{}) *Entry {
 	l := GetGoI2PLogger()
-	entry := l.Logger.WithField(key, value)
-	return &Entry{*l, entry}
+	return &Entry{Logger: *l, key: key, value: value}
 }
