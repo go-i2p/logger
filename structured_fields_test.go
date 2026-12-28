@@ -2,6 +2,8 @@ package logger
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -134,4 +136,57 @@ func TestGlobalLoggerWithFields(t *testing.T) {
 
 	// Cleanup
 	os.Unsetenv("DEBUG_I2P")
+}
+
+// TestEntryFields verifies that an Entry logs all fields it was given and that later
+// values replace earlier ones.
+func TestEntryFields(t *testing.T) {
+	log := New()
+	buf := new(bytes.Buffer)
+	log.SetOutput(buf)
+	log.SetFormatter(&TextFormatter{DisableColors: true})
+
+	base := log.WithFields(Fields{"a": 1, "b": 1})
+	base.WithField("b", 2).WithError(errors.New("broken")).WithFields(Fields{"c": 3}).Warn("message")
+	for _, want := range []string{"a=1", "b=2", "c=3", "error=broken", "msg=message", "level=warning"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("Expected output to contain %q, got: %s", want, buf.String())
+		}
+	}
+
+	buf.Reset()
+	base.Info("again")
+	if !strings.Contains(buf.String(), "b=1") || strings.Contains(buf.String(), "c=3") {
+		t.Errorf("Expected only the fields of the first entry, got: %s", buf.String())
+	}
+}
+
+// TestDisabledLevelIsNotBuilt verifies that the fields of a message below the log level
+// are not processed.
+func TestDisabledLevelIsNotBuilt(t *testing.T) {
+	log := New()
+	buf := new(bytes.Buffer)
+	log.SetOutput(buf)
+	log.SetLevel(InfoLevel)
+
+	fields := Fields{"a": 1, "b": 2}
+	allocs := testing.AllocsPerRun(100, func() {
+		log.WithFields(fields).Debug("message")
+	})
+	if allocs > 1 {
+		t.Errorf("Expected at most 1 allocation, got %v", allocs)
+	}
+	if buf.Len() != 0 {
+		t.Errorf("Expected no output, got: %s", buf.String())
+	}
+}
+
+func BenchmarkDisabledLevel(b *testing.B) {
+	log := New()
+	log.SetOutput(io.Discard)
+	log.SetLevel(InfoLevel)
+	b.ReportAllocs()
+	for b.Loop() {
+		log.WithFields(Fields{"pkg": "logger", "func": "BenchmarkDisabledLevel", "n": b.N}).Debug("message")
+	}
 }
