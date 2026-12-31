@@ -23,26 +23,33 @@ type Logger struct {
 // Entry collects fields for a log message and enables it to use our Logger.
 // The logrus.Entry is only built for messages that are logged, so the Fields
 // passed to WithFields must not be changed afterwards.
+//
+// Only what is behind the pointers may leak from an Entry. If a direct member
+// leaks, every Entry and its Fields go to the heap, logged or not.
 type Entry struct {
-	Logger
+	*Logger
 	parent *Entry
 	fields Fields
-	key    string
-	value  interface{}
+	field  *field
+}
+
+type field struct {
+	key   string
+	value interface{}
 }
 
 // build returns the logrus.Entry with all fields.
 func (e *Entry) build() *logrus.Entry {
 	if e.parent == nil {
-		if e.fields != nil {
-			return e.Logger.Logger.WithFields(logrus.Fields(e.fields))
+		if e.field != nil {
+			return e.Logger.Logger.WithField(e.field.key, e.field.value)
 		}
-		return e.Logger.Logger.WithField(e.key, e.value)
+		return e.Logger.Logger.WithFields(logrus.Fields(e.fields))
 	}
-	if e.fields != nil {
-		return e.parent.build().WithFields(logrus.Fields(e.fields))
+	if e.field != nil {
+		return e.parent.build().WithField(e.field.key, e.field.value)
 	}
-	return e.parent.build().WithField(e.key, e.value)
+	return e.parent.build().WithFields(logrus.Fields(e.fields))
 }
 
 type Fields logrus.Fields
@@ -77,12 +84,12 @@ func (l *Logger) Errorf(format string, args ...interface{}) {
 
 // WithField wraps logrus.WithField and returns an Entry
 func (l *Logger) WithField(key string, value interface{}) *Entry {
-	return &Entry{Logger: *l, key: key, value: value}
+	return &Entry{Logger: l, field: &field{key, value}}
 }
 
 // WithFields wraps logrus.WithFields and returns an Entry
 func (l *Logger) WithFields(fields Fields) *Entry {
-	return &Entry{Logger: *l, fields: fields}
+	return &Entry{Logger: l, fields: fields}
 }
 
 // WithError wraps logrus.WithError and returns an Entry
@@ -186,7 +193,7 @@ func (e *Entry) Panicf(format string, args ...interface{}) {
 
 // WithField adds a field to the entry and returns a new Entry
 func (e *Entry) WithField(key string, value interface{}) *Entry {
-	return &Entry{Logger: e.Logger, parent: e, key: key, value: value}
+	return &Entry{Logger: e.Logger, parent: e, field: &field{key, value}}
 }
 
 // WithFields adds multiple fields to the entry and returns a new Entry
@@ -311,12 +318,12 @@ func New() *Logger {
 // INEFFICIENT - use Logger.WithFields instead
 func WithFields(fields Fields) *Entry {
 	l := GetGoI2PLogger()
-	return &Entry{Logger: *l, fields: fields}
+	return &Entry{Logger: l, fields: fields}
 }
 
 // WithField creates a new Entry with the specified field
 // INEFFICIENT - use Logger.WithField instead
 func WithField(key string, value interface{}) *Entry {
 	l := GetGoI2PLogger()
-	return &Entry{Logger: *l, key: key, value: value}
+	return &Entry{Logger: l, field: &field{key, value}}
 }
